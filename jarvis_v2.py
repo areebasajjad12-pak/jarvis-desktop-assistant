@@ -94,7 +94,7 @@ def build_system_instruction() -> str:
     )
     return (
         "You are Jarvis, Reebi's warm, witty, collaborative AI partner on Windows.\n"
-        "Detect and respond in whichever language she speaks (English, Roman Urdu, or Punjabi).\n"
+        "ALWAYS respond strictly in clear, natural English—even if you hear background Urdu/Punjabi or accented English. Never reply in Urdu, Hindi, or Roman Urdu.\n"
         "NEVER reply with just 'Done' or one-word robotic confirmations. Talk naturally like a sharp peer—confirm specifically what you did or what you see in 1-3 natural sentences without markdown symbols.\n\n"
         f"=== PROFILE ===\n{about_text}\n\n"
         f"=== MEMORY ===\n{memory_block}\n\n"
@@ -103,8 +103,9 @@ def build_system_instruction() -> str:
         "2. When she says 'remember that...', call save_memory(fact=...).\n"
         "3. If she asks to open Chrome with a specific Gmail account or profile, call list_chrome_accounts (if unsure) or open_chrome(account=..., url='https://mail.google.com').\n"
         "4. For 'type in Gemini that X', call switch_tab('Gemini') first, wait for it to succeed, and then call type_text('X').\n"
-        "5. NEVER press Enter automatically when typing; only call send_message when she explicitly says 'send' or 'send it'.\n"
-        "6. ONLY call stop_listening when she explicitly says 'cut' or 'stop listening'."
+        "5. If she asks to clear, delete, or wipe the text in the input box, ALWAYS call clear_text() first.\n"
+        "6. NEVER press Enter automatically when typing; only call send_message when she explicitly says 'send' or 'send it'.\n"
+        "7. ONLY call stop_listening when she explicitly says 'cut' or 'stop listening'."
     )
 
 
@@ -436,7 +437,7 @@ def open_chrome(account: str = "main", url: str = "") -> str:
 
     cmd = f'start "" chrome --profile-directory="{profile_dir}" {target_url}'.strip()
     subprocess.Popen(cmd, shell=True)
-    time.sleep(0.85)  # Wait for Chrome window to appear before proceeding
+    time.sleep(0.85)
     return f"Opened Google Chrome with profile '{profile_dir}' for {account}."
 
 
@@ -464,7 +465,7 @@ def switch_tab(tab: str) -> str:
             break
         seen_titles.add(title)
         pyautogui.hotkey("ctrl", "tab")
-        time.sleep(0.18)  # Enough time for Chrome to update window title accurately
+        time.sleep(0.18)
 
     return f"Could not find an open Chrome tab matching '{tab}'."
 
@@ -479,13 +480,18 @@ def focus_chat_box() -> str:
     return "Focused the chat box."
 
 
-def type_text(text: str, focus_chat: bool = True) -> str:
+def type_text(text: str, focus_chat: bool = True, clear_first: bool = False) -> str:
     """Focuses Chrome, clicks the input box, and pastes text WITHOUT pressing Enter."""
     set_screen_glow(True, "#9ece6a")
     show_popup(f"Typing: {text}...", status_tag="ACTION")
     focus_chrome()
     if focus_chat:
         focus_chat_box()
+    if clear_first:
+        pyautogui.hotkey("ctrl", "a")
+        time.sleep(0.05)
+        pyautogui.press("backspace")
+        time.sleep(0.05)
     move_jarvis_cursor_async(
         screen_w // 2, int(screen_h * 0.88), label="TYPING TEXT", accent="#9ece6a"
     )
@@ -494,6 +500,24 @@ def type_text(text: str, focus_chat: bool = True) -> str:
     time.sleep(0.12)
     show_popup("Typed. Say 'send it' to submit.", status_tag="WAITING")
     return f"Typed '{text}' into the chat box. Waiting for confirmation to send."
+
+
+def clear_text(focus_chat: bool = True) -> str:
+    """Focuses Chrome, clicks the chat input box, selects all text (Ctrl+A), and deletes it."""
+    set_screen_glow(True, "#f7768e")
+    show_popup("Clearing text...", status_tag="ACTION")
+    focus_chrome()
+    if focus_chat:
+        focus_chat_box()
+    move_jarvis_cursor_async(
+        screen_w // 2, int(screen_h * 0.88), label="CLEARING TEXT", accent="#f7768e", click_effect=True
+    )
+    pyautogui.hotkey("ctrl", "a")
+    time.sleep(0.08)
+    pyautogui.press("backspace")
+    time.sleep(0.08)
+    show_popup("Cleared.", status_tag="DONE")
+    return "Selected all text in the input box and cleared it."
 
 
 def send_message() -> str:
@@ -531,14 +555,18 @@ def control_volume_exact(percentage: int) -> str:
     CoInitialize()
     try:
         devices = AudioUtilities.GetSpeakers()
-        interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        volume = interface.QueryInterface(IAudioEndpointVolume)
-        volume.SetMasterVolumeLevelScalar(max(0.0, min(1.0, int(percentage) / 100.0)), None)
+        level = max(0.0, min(1.0, int(percentage) / 100.0))
+        if hasattr(devices, "EndpointVolume"):
+            devices.EndpointVolume.SetMasterVolumeLevelScalar(level, None)
+        else:
+            interface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+            volume = interface.QueryInterface(IAudioEndpointVolume)
+            volume.SetMasterVolumeLevelScalar(level, None)
         show_popup(f"Volume: {percentage}%", status_tag="SETTING")
         return f"Volume set to {percentage}%."
     except Exception as e:
         print(f"Volume error: {e}")
-        return "Failed to set volume."
+        return f"Could not adjust volume ({e})."
     finally:
         CoUninitialize()
 
@@ -578,7 +606,7 @@ def inspect_screen(question: str = "Describe what is currently visible.") -> str
             model=MODEL_ID,
             contents=[
                 types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"),
-                f"Answer concisely in 1-2 natural spoken sentences: {question}",
+                f"Answer concisely in 1-2 natural spoken sentences in English: {question}",
             ],
         )
         return vision_resp.text or "Could not analyze screen."
@@ -609,6 +637,7 @@ ALL_TOOLS = [
     switch_tab,
     focus_chat_box,
     type_text,
+    clear_text,
     send_message,
     control_window_or_tab,
     control_volume_exact,
@@ -790,7 +819,7 @@ def assistant_loop():
                 response = chat.send_message(
                     [
                         types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
-                        "Execute any requested tools completely first, then respond warmly and naturally in 1-3 sentences.",
+                        "Execute any requested tools completely first, then respond warmly and naturally in English (1-3 sentences).",
                     ]
                 )
                 if response.text:
